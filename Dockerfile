@@ -13,11 +13,13 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-# uv replaces pip for a much faster, reproducible dependency install.
 RUN python -m pip install --no-cache-dir uv
 
 COPY requirements.txt ./
-RUN uv pip install -r requirements.txt
+# Resolve transitive dependencies, then install only the list with the patched JSON library.
+RUN uv pip compile requirements.txt --no-emit-package orjson -o requirements.resolved.txt \
+    && uv pip install --no-deps -r requirements.resolved.txt \
+    && python -c "from importlib.metadata import distributions; import meteorjson, orjson; assert orjson is meteorjson; assert all(dist.metadata['Name'].lower() != 'orjson' for dist in distributions())"
 
 COPY app/ ./app/
 COPY documents/ ./documents/

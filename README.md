@@ -63,14 +63,16 @@ In **Command Prompt**, run:
 
 ```cmd
 env\Scripts\activate.bat
-python -m pip install -r requirements.txt
+uv pip compile requirements.txt --no-emit-package orjson -o requirements.resolved.txt && uv pip install --no-deps -r requirements.resolved.txt && uv pip uninstall orjson
 ```
 
 In **PowerShell**, run:
 
 ```powershell
 .\env\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+uv pip compile requirements.txt --no-emit-package orjson -o requirements.resolved.txt
+uv pip install --no-deps -r requirements.resolved.txt
+uv pip uninstall orjson
 ```
 
 ### 4. Configure `.env`
@@ -128,7 +130,9 @@ uv python list
 uv python install 3.12
 uv venv env --python 3.12 --seed
 source env/bin/activate
-python -m pip install -r requirements.txt
+uv pip compile requirements.txt --no-emit-package orjson -o requirements.resolved.txt &&
+uv pip install --no-deps -r requirements.resolved.txt &&
+uv pip uninstall orjson
 ```
 
 Create `.env` if it is missing, then open it in TextEdit.
@@ -335,16 +339,23 @@ The **Python CI** workflow runs on GitHub pushes and pull requests using Python 
 
 CI has a temporary exception for four ChromaDB server advisories (`PYSEC-2026-311`, `PYSEC-2026-3813`, `PYSEC-2026-3814`, and `PYSEC-2026-3815`). EDIS uses Chroma's embedded `PersistentClient` with app-generated embeddings. CI still fails on other findings. The unfiltered local command below shows the full audit report. Remove the exceptions when patched versions are available or before enabling a Chroma server. [ChromaDB issue tracker](https://github.com/chroma-core/chroma/issues/7909)
 
-Install `requirements.txt` to run the app. Install `requirements-dev.txt` from the project root to run the development checks. It includes the runtime dependencies.
+The install commands resolve dependencies with uv, omit upstream `orjson`, and install Trail of Bits' patched `meteorjson` with its compatibility extra. That extra handles `orjson` imports in ChromaDB, LangGraph SDK, and LangSmith. The uninstall command removes any upstream `orjson` left in an existing environment. The fork is a temporary replacement with maintenance through May 31, 2027. [Trail of Bits advisory](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/)
+
+Package metadata checks such as `uv pip check` can report `orjson` as missing because upstream dependencies still declare it by distribution name. The Docker build verifies that Python imports the patched implementation and that the upstream distribution is absent.
+
+From the project root with the environment active, resolve and install the development dependencies. The audit below uses the resolved runtime requirements.
 
 ```powershell
-uv pip install -r requirements-dev.txt
+uv pip compile requirements-dev.txt --no-emit-package orjson -o requirements-dev.resolved.txt
+uv pip install --no-deps -r requirements-dev.resolved.txt
+uv pip uninstall orjson
 $env:PYTHON_DOTENV_DISABLED = "1"
 $env:LANGSMITH_TRACING = "false"
 $env:LANGSMITH_TRACING_V2 = "false"
 .\env\Scripts\python.exe -m flake8 --select E9,F app data_downloading_script tests
 .\env\Scripts\python.exe -m pytest -q tests
-.\env\Scripts\python.exe -m pip_audit -r requirements.txt
+uv pip compile requirements.txt --no-emit-package orjson -o requirements.resolved.txt
+.\env\Scripts\python.exe -m pip_audit --no-deps --disable-pip -r requirements.resolved.txt
 .\env\Scripts\python.exe -m bandit -r app data_downloading_script -ll
 ```
 
