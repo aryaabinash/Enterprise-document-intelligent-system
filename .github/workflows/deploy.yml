@@ -1,12 +1,7 @@
 name: Deploy to AWS ECS
 
-# Runs after "Python CI" succeeds on main, or by hand from the Actions tab.
 on:
-  workflow_run:
-    workflows: ["Python CI"]
-    types: [completed]
-    branches: [main]
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   id-token: write   # lets GitHub sign in to AWS with OIDC (no stored access keys)
@@ -24,11 +19,10 @@ env:
   ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
   ECS_SERVICE: ${{ vars.ECS_SERVICE }}
   # Deploy exactly the commit that passed CI.
-  IMAGE_TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
+  IMAGE_TAG: ${{ github.sha }}
 
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Check out the tested commit

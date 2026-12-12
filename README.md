@@ -335,7 +335,7 @@ Console settings apply to the current terminal and take precedence over the corr
 
 ## Automated tests
 
-The **Python CI** workflow runs on GitHub pushes and pull requests using Python 3.12. Flake8 checks the code, and pytest covers workflows, authentication, ownership, and upload validation. CI also audits runtime dependencies with `pip-audit`, scans Python source with Bandit, and builds the Docker image. The workflow needs no API keys.
+The **EDIS CI/CD** workflow runs on GitHub pushes and pull requests using Python 3.12. The lint and test job, security scans, and Docker build run in parallel. On pushes to `main`, the ECS deployment starts after all three jobs pass and appears in the same Actions run. To run the pipeline manually, select **Run workflow** on `main`. The CI checks need no API keys, and the deployment uses GitHub OIDC to sign in to AWS.
 
 CI has a temporary exception for four ChromaDB server advisories (`PYSEC-2026-311`, `PYSEC-2026-3813`, `PYSEC-2026-3814`, and `PYSEC-2026-3815`). EDIS uses Chroma's embedded `PersistentClient` with app-generated embeddings. CI still fails on other findings. The unfiltered local command below shows the full audit report. Remove the exceptions when patched versions are available or before enabling a Chroma server. [ChromaDB issue tracker](https://github.com/chroma-core/chroma/issues/7909)
 

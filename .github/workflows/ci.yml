@@ -1,8 +1,9 @@
-name: Python CI
+name: EDIS CI/CD
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -84,3 +85,12 @@ jobs:
           persist-credentials: false
       - name: Build the application image
         run: docker build --tag edis:ci .
+
+  deploy:
+    name: Deploy to AWS ECS
+    needs: [lint-and-test, security, docker-build]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy.yml
