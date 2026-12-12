@@ -17,6 +17,7 @@ env:
   ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
   ECS_SERVICE: ${{ vars.ECS_SERVICE }}
   IMAGE_TAG: ${{ github.sha }}
+  AWS_PAGER: ""
 
 jobs:
   deploy:
@@ -65,8 +66,7 @@ jobs:
           if [ -n "$found" ] && [ "$found" != "None" ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "::error::ECS service not found. Create the service before deployment."
+            echo "::error::ECS service not found."
             exit 1
           fi
 
@@ -78,62 +78,268 @@ jobs:
           container-name: edis
           image: ${{ env.IMAGE }}
 
-      - name: Deploy to ECS and wait until it is healthy
+      - name: Deploy new task definition to ECS
         id: deploy_ecs
         uses: aws-actions/amazon-ecs-deploy-task-definition@v2.6.4
         with:
           task-definition: ${{ steps.render.outputs.task-definition }}
           service: ${{ env.ECS_SERVICE }}
           cluster: ${{ env.ECS_CLUSTER }}
-          wait-for-service-stability: true
-          wait-for-minutes: 10
-          wait-max-delay-seconds: 15
+          wait-for-service-stability: false
 
-      - name: Verify deployed task definition
+      - name: Monitor ECS deployment - Fail Fast
         env:
           EXPECTED_TASK_DEFINITION: ${{ steps.deploy_ecs.outputs.task-definition-arn }}
+          MAX_WAIT_SECONDS: "600"
+          POLL_INTERVAL: "10"
         run: |
+          set -euo pipefail
+
           if [ -z "$EXPECTED_TASK_DEFINITION" ]; then
-            echo "::error::Expected task definition ARN is missing."
+            echo "::error::Task definition ARN is missing."
             exit 1
           fi
 
-          SERVICE_DETAILS=$(aws ecs describe-services \
-            --cluster "$ECS_CLUSTER" \
-            --services "$ECS_SERVICE" \
-            --output json)
+          echo "========================================="
+          echo "Starting ECS fail-fast monitoring"
+          echo "Expected revision: $EXPECTED_TASK_DEFINITION"
+          echo "Maximum wait: $MAX_WAIT_SECONDS seconds"
+          echo "========================================="
 
-          CURRENT_TASK_DEFINITION=$(echo "$SERVICE_DETAILS" | jq -r '.services[0].taskDefinition')
-          RUNNING_COUNT=$(echo "$SERVICE_DETAILS" | jq -r '.services[0].runningCount')
-          DESIRED_COUNT=$(echo "$SERVICE_DETAILS" | jq -r '.services[0].desiredCount')
-          PENDING_COUNT=$(echo "$SERVICE_DETAILS" | jq -r '.services[0].pendingCount')
-          ROLLOUT_STATE=$(echo "$SERVICE_DETAILS" | jq -r '.services[0].deployments[] | select(.status == "PRIMARY") | .rolloutState')
+          DEADLINE=$((SECONDS + MAX_WAIT_SECONDS))
 
-          echo "Expected task definition: $EXPECTED_TASK_DEFINITION"
-          echo "Current task definition: $CURRENT_TASK_DEFINITION"
-          echo "Running tasks: $RUNNING_COUNT"
-          echo "Desired tasks: $DESIRED_COUNT"
-          echo "Pending tasks: $PENDING_COUNT"
-          echo "Rollout state: $ROLLOUT_STATE"
+          # Retrieve tasks in batches of at most 100.
+          describe_service_tasks() {
+            local desired_status="$1"
+            local task_arns
+            local result
+            local batch
+            local response
 
-          if [ "$CURRENT_TASK_DEFINITION" != "$EXPECTED_TASK_DEFINITION" ]; then
-            echo "::error::Deployment revision mismatch. ECS may have rolled back."
-            exit 1
-          fi
+            task_arns=$(aws ecs list-tasks \
+              --cluster "$ECS_CLUSTER" \
+              --service-name "$ECS_SERVICE" \
+              --desired-status "$desired_status" \
+              --output json)
 
-          if [ "$DESIRED_COUNT" -lt 1 ] || \
-             [ "$RUNNING_COUNT" -ne "$DESIRED_COUNT" ] || \
-             [ "$PENDING_COUNT" -ne 0 ]; then
-            echo "::error::ECS service has not reached the expected running state."
-            exit 1
-          fi
+            mapfile -t arns < <(
+              echo "$task_arns" | jq -r '.taskArns[]'
+            )
 
-          if [ "$ROLLOUT_STATE" != "COMPLETED" ]; then
-            echo "::error::ECS rollout has not completed successfully."
-            exit 1
-          fi
+            result='[]'
 
-          echo "ECS deployment successfully verified."
+            for ((i=0; i<${#arns[@]}; i+=100)); do
+              batch=("${arns[@]:i:100}")
+
+              response=$(aws ecs describe-tasks \
+                --cluster "$ECS_CLUSTER" \
+                --tasks "${batch[@]}" \
+                --output json)
+
+              result=$(jq -cn \
+                --argjson existing "$result" \
+                --argjson response "$response" \
+                '$existing + ($response.tasks // [])')
+            done
+
+            echo "$result"
+          }
+
+          while [ "$SECONDS" -lt "$DEADLINE" ]; do
+
+            echo ""
+            echo "Checking ECS at $(date -u)"
+
+            SERVICE_DETAILS=$(aws ecs describe-services \
+              --cluster "$ECS_CLUSTER" \
+              --services "$ECS_SERVICE" \
+              --output json)
+
+            SERVICE_STATUS=$(echo "$SERVICE_DETAILS" |
+              jq -r '.services[0].status // "MISSING"')
+
+            if [ "$SERVICE_STATUS" != "ACTIVE" ]; then
+              echo "::error::ECS service is not active."
+              exit 1
+            fi
+
+            CURRENT_TASK_DEFINITION=$(echo "$SERVICE_DETAILS" |
+              jq -r '.services[0].taskDefinition')
+
+            RUNNING_COUNT=$(echo "$SERVICE_DETAILS" |
+              jq -r '.services[0].runningCount')
+
+            DESIRED_COUNT=$(echo "$SERVICE_DETAILS" |
+              jq -r '.services[0].desiredCount')
+
+            PENDING_COUNT=$(echo "$SERVICE_DETAILS" |
+              jq -r '.services[0].pendingCount')
+
+            DEPLOYMENT_COUNT=$(echo "$SERVICE_DETAILS" |
+              jq -r '.services[0].deployments | length')
+
+            ROLLOUT_STATE=$(echo "$SERVICE_DETAILS" |
+              jq -r '
+                .services[0].deployments[]
+                | select(.status == "PRIMARY")
+                | .rolloutState
+              ')
+
+            echo "Running: $RUNNING_COUNT"
+            echo "Desired: $DESIRED_COUNT"
+            echo "Pending: $PENDING_COUNT"
+            echo "Rollout state: $ROLLOUT_STATE"
+
+            # -----------------------------------------
+            # Check stopped tasks for the new revision.
+            # Ignore failures from previous revisions.
+            # -----------------------------------------
+
+            STOPPED_TASKS=$(describe_service_tasks STOPPED)
+
+            FAILED_TASKS=$(echo "$STOPPED_TASKS" | jq \
+              --arg expected "$EXPECTED_TASK_DEFINITION" '
+                [
+                  .[]
+                  | select(.taskDefinitionArn == $expected)
+                  | select(.lastStatus == "STOPPED")
+                  | select(
+                      .stopCode != "UserInitiated"
+                      and .stopCode != "SpotInterruption"
+                      and .stopCode != "TerminationNotice"
+                      and (
+                        .stopCode == "TaskFailedToStart"
+                        or .stopCode == "EssentialContainerExited"
+                        or (
+                          (.stoppedReason // "")
+                          | test(
+                              "ResourceInitializationError|AccessDeniedException|CannotPullContainerError|CannotStartContainerError|OutOfMemoryError|health check";
+                              "i"
+                            )
+                        )
+                        or any(
+                          .containers[]?;
+                          .exitCode != null and .exitCode != 0
+                        )
+                      )
+                    )
+                ]
+              ')
+
+            FAILED_COUNT=$(echo "$FAILED_TASKS" | jq 'length')
+
+            if [ "$FAILED_COUNT" -gt 0 ]; then
+              echo "::error::New ECS task failed."
+
+              echo "========== TASK FAILURE DETAILS =========="
+
+              echo "$FAILED_TASKS" | jq '
+                .[] | {
+                  Task: .taskArn,
+                  TaskDefinition: .taskDefinitionArn,
+                  StopCode: .stopCode,
+                  StoppedReason: .stoppedReason,
+                  Containers: [
+                    .containers[]? | {
+                      Name: .name,
+                      Reason: .reason,
+                      ExitCode: .exitCode,
+                      HealthStatus: .healthStatus
+                    }
+                  ]
+                }
+              '
+
+              echo "::error::Fail-fast deployment terminated."
+              exit 1
+            fi
+
+            # -----------------------------------------
+            # Detect ECS deployment failure or rollback.
+            # -----------------------------------------
+
+            if [ "$CURRENT_TASK_DEFINITION" != "$EXPECTED_TASK_DEFINITION" ]; then
+              echo "::error::Task definition mismatch. Deployment may have rolled back."
+              exit 1
+            fi
+
+            if [ "$ROLLOUT_STATE" == "FAILED" ]; then
+              echo "::error::ECS rollout failed."
+              exit 1
+            fi
+
+            # -----------------------------------------
+            # Check actual running task health.
+            # -----------------------------------------
+
+            ACTIVE_TASKS=$(describe_service_tasks RUNNING)
+
+            NEW_TASKS=$(echo "$ACTIVE_TASKS" | jq \
+              --arg expected "$EXPECTED_TASK_DEFINITION" '
+                [
+                  .[]
+                  | select(.taskDefinitionArn == $expected)
+                ]
+              ')
+
+            UNHEALTHY_TASKS=$(echo "$NEW_TASKS" | jq '
+              [
+                .[]
+                | select(.healthStatus == "UNHEALTHY")
+              ]
+            ')
+
+            if [ "$(echo "$UNHEALTHY_TASKS" | jq 'length')" -gt 0 ]; then
+              echo "::error::New ECS task is unhealthy."
+              echo "$UNHEALTHY_TASKS" | jq '
+                .[] | {
+                  Task: .taskArn,
+                  HealthStatus: .healthStatus,
+                  Containers: .containers
+                }
+              '
+              exit 1
+            fi
+
+            HEALTHY_COUNT=$(echo "$NEW_TASKS" | jq '
+              [
+                .[]
+                | select(
+                    .lastStatus == "RUNNING"
+                    and .healthStatus == "HEALTHY"
+                  )
+              ] | length
+            ')
+
+            echo "Healthy tasks on expected revision: $HEALTHY_COUNT"
+
+            # -----------------------------------------
+            # Success condition.
+            # -----------------------------------------
+
+            if [ "$ROLLOUT_STATE" == "COMPLETED" ] && \
+               [ "$DEPLOYMENT_COUNT" -eq 1 ] && \
+               [ "$DESIRED_COUNT" -gt 0 ] && \
+               [ "$RUNNING_COUNT" -eq "$DESIRED_COUNT" ] && \
+               [ "$PENDING_COUNT" -eq 0 ] && \
+               [ "$HEALTHY_COUNT" -eq "$DESIRED_COUNT" ]; then
+
+              echo "========================================="
+              echo "ECS DEPLOYMENT SUCCESSFUL"
+              echo "Expected task definition verified."
+              echo "All desired tasks are running and healthy."
+              echo "========================================="
+
+              exit 0
+            fi
+
+            echo "Deployment still progressing..."
+            sleep "$POLL_INTERVAL"
+
+          done
+
+          echo "::error::ECS deployment timed out after 10 minutes."
+          exit 1
 
       - name: Collect ECS deployment diagnostics
         if: failure() && steps.ecr.outcome == 'success'
@@ -155,7 +361,7 @@ jobs:
             --query "services[0].events[0:10].[createdAt,message]" \
             --output table
 
-          echo "========== STOPPED TASKS =========="
+          echo "========== RECENT STOPPED TASKS =========="
 
           STOPPED_TASKS=$(aws ecs list-tasks \
             --cluster "$ECS_CLUSTER" \
@@ -166,11 +372,13 @@ jobs:
             --output text)
 
           if [ -n "$STOPPED_TASKS" ] && [ "$STOPPED_TASKS" != "None" ]; then
+
             aws ecs describe-tasks \
               --cluster "$ECS_CLUSTER" \
               --tasks $STOPPED_TASKS \
-              --query "tasks[].{Task:taskArn,TaskDefinition:taskDefinitionArn,StoppedReason:stoppedReason,Containers:containers[].{Name:name,Reason:reason,ExitCode:exitCode}}" \
+              --query "tasks[].{Task:taskArn,TaskDefinition:taskDefinitionArn,StopCode:stopCode,StoppedReason:stoppedReason,Containers:containers[].{Name:name,Reason:reason,ExitCode:exitCode}}" \
               --output json
+
           else
             echo "No stopped tasks found."
           fi
