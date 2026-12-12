@@ -4,26 +4,25 @@ on:
   workflow_call:
 
 permissions:
-  id-token: write   # lets GitHub sign in to AWS with OIDC (no stored access keys)
+  id-token: write
   contents: read
 
-# Never run two deployments at once.
 concurrency:
   group: deploy-ecs
   cancel-in-progress: false
 
 env:
   AWS_REGION: eu-north-1
-  # Set these in GitHub: Settings > Secrets and variables > Actions > Variables
   ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
   ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
   ECS_SERVICE: ${{ vars.ECS_SERVICE }}
-  # Deploy exactly the commit that passed CI.
   IMAGE_TAG: ${{ github.sha }}
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+
     steps:
       - name: Check out the tested commit
         uses: actions/checkout@v6
@@ -48,26 +47,30 @@ jobs:
           docker build \
             --tag "$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
             --tag "$REGISTRY/$ECR_REPOSITORY:latest" .
+
           docker push "$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
           docker push "$REGISTRY/$ECR_REPOSITORY:latest"
+
           echo "IMAGE=$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> "$GITHUB_ENV"
 
-      # On the very first run the ECS service does not exist yet.
-      # The image is still pushed, so you can create the service afterwards.
       - name: Check that the ECS service exists
         id: service
         run: |
-          found=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
-            --query "services[?status=='ACTIVE'].serviceName" --output text)
-          if [ -n "$found" ]; then
+          found=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --query "services[?status=='ACTIVE'].serviceName" \
+            --output text)
+
+          if [ -n "$found" ] && [ "$found" != "None" ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::ECS service not found. Image pushed only. Create the service, then re-run."
+            echo "::error::ECS service not found. Create the service before deployment."
+            exit 1
           fi
 
       - name: Put the new image into the task definition
-        if: steps.service.outputs.exists == 'true'
         id: render
         uses: aws-actions/amazon-ecs-render-task-definition@v1.9.1
         with:
@@ -76,10 +79,98 @@ jobs:
           image: ${{ env.IMAGE }}
 
       - name: Deploy to ECS and wait until it is healthy
-        if: steps.service.outputs.exists == 'true'
+        id: deploy_ecs
         uses: aws-actions/amazon-ecs-deploy-task-definition@v2.6.4
         with:
           task-definition: ${{ steps.render.outputs.task-definition }}
           service: ${{ env.ECS_SERVICE }}
           cluster: ${{ env.ECS_CLUSTER }}
           wait-for-service-stability: true
+          wait-for-minutes: 10
+          wait-max-delay-seconds: 15
+
+      - name: Verify deployed task definition
+        env:
+          EXPECTED_TASK_DEFINITION: ${{ steps.deploy_ecs.outputs.task-definition-arn }}
+        run: |
+          if [ -z "$EXPECTED_TASK_DEFINITION" ]; then
+            echo "::error::Expected task definition ARN is missing."
+            exit 1
+          fi
+
+          SERVICE_DETAILS=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --output json)
+
+          CURRENT_TASK_DEFINITION=$(echo "$SERVICE_DETAILS" | jq -r '.services[0].taskDefinition')
+          RUNNING_COUNT=$(echo "$SERVICE_DETAILS" | jq -r '.services[0].runningCount')
+          DESIRED_COUNT=$(echo "$SERVICE_DETAILS" | jq -r '.services[0].desiredCount')
+          PENDING_COUNT=$(echo "$SERVICE_DETAILS" | jq -r '.services[0].pendingCount')
+          ROLLOUT_STATE=$(echo "$SERVICE_DETAILS" | jq -r '.services[0].deployments[] | select(.status == "PRIMARY") | .rolloutState')
+
+          echo "Expected task definition: $EXPECTED_TASK_DEFINITION"
+          echo "Current task definition: $CURRENT_TASK_DEFINITION"
+          echo "Running tasks: $RUNNING_COUNT"
+          echo "Desired tasks: $DESIRED_COUNT"
+          echo "Pending tasks: $PENDING_COUNT"
+          echo "Rollout state: $ROLLOUT_STATE"
+
+          if [ "$CURRENT_TASK_DEFINITION" != "$EXPECTED_TASK_DEFINITION" ]; then
+            echo "::error::Deployment revision mismatch. ECS may have rolled back."
+            exit 1
+          fi
+
+          if [ "$DESIRED_COUNT" -lt 1 ] || \
+             [ "$RUNNING_COUNT" -ne "$DESIRED_COUNT" ] || \
+             [ "$PENDING_COUNT" -ne 0 ]; then
+            echo "::error::ECS service has not reached the expected running state."
+            exit 1
+          fi
+
+          if [ "$ROLLOUT_STATE" != "COMPLETED" ]; then
+            echo "::error::ECS rollout has not completed successfully."
+            exit 1
+          fi
+
+          echo "ECS deployment successfully verified."
+
+      - name: Collect ECS deployment diagnostics
+        if: failure() && steps.ecr.outcome == 'success'
+        continue-on-error: true
+        run: |
+          echo "========== ECS SERVICE STATUS =========="
+
+          aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --query "services[0].{Status:status,Running:runningCount,Desired:desiredCount,Pending:pendingCount,Deployments:deployments}" \
+            --output json
+
+          echo "========== RECENT ECS EVENTS =========="
+
+          aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --query "services[0].events[0:10].[createdAt,message]" \
+            --output table
+
+          echo "========== STOPPED TASKS =========="
+
+          STOPPED_TASKS=$(aws ecs list-tasks \
+            --cluster "$ECS_CLUSTER" \
+            --service-name "$ECS_SERVICE" \
+            --desired-status STOPPED \
+            --max-items 10 \
+            --query "taskArns" \
+            --output text)
+
+          if [ -n "$STOPPED_TASKS" ] && [ "$STOPPED_TASKS" != "None" ]; then
+            aws ecs describe-tasks \
+              --cluster "$ECS_CLUSTER" \
+              --tasks $STOPPED_TASKS \
+              --query "tasks[].{Task:taskArn,TaskDefinition:taskDefinitionArn,StoppedReason:stoppedReason,Containers:containers[].{Name:name,Reason:reason,ExitCode:exitCode}}" \
+              --output json
+          else
+            echo "No stopped tasks found."
+          fi
