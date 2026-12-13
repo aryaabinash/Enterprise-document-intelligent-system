@@ -8,11 +8,13 @@
 :root{--bg:#f6f8f9;--panel:#fff;--ink:#17232b;--mute:#5b6b75;--line:#d9e1e6;--acc:#0b7a75;--accbg:#e1f3f1;--warn:#a4540a;--warnbg:#fdf0e0;--code:#0f1c24;--codeink:#d6e6ee}
 @media(prefers-color-scheme:dark){:root{--bg:#0e161b;--panel:#16222a;--ink:#e4edf1;--mute:#93a5af;--line:#27373f;--acc:#4fd1c5;--accbg:#12332f;--warn:#f2b46b;--warnbg:#33230f;--code:#0a1217;--codeink:#cfe2ea}}
 *{box-sizing:border-box}
-html{scroll-behavior:smooth}
+html{scroll-padding-top:8rem}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Segoe UI",system-ui,sans-serif}
 header{padding:32px 20px 20px;max-width:920px;margin:auto}
 h1{font-size:clamp(1.5rem,4vw,2.2rem);margin:0 0 6px;line-height:1.2}
 header p{margin:0;color:var(--mute)}
+a{color:var(--acc);text-underline-offset:.16em}
+nav{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px}
 .bar{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 20px}
 .bar div{max-width:920px;margin:auto;display:flex;gap:8px;flex-wrap:wrap}
 input[type=search]{flex:1;min-width:180px;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);font:inherit}
@@ -20,6 +22,8 @@ button{font:inherit;padding:8px 14px;border:1px solid var(--line);border-radius:
 button:hover{border-color:var(--acc)}
 :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 main{max-width:920px;margin:auto;padding:16px 20px 60px}
+.search-status{color:var(--mute);margin:0 0 12px}
+.search-status:empty{display:none}
 details.s{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin:10px 0}
 details.s>summary{cursor:pointer;padding:14px 16px;font-weight:600;list-style:none;display:flex;gap:10px;align-items:center}
 details.s>summary::-webkit-details-marker{display:none}
@@ -35,6 +39,7 @@ th{background:var(--accbg);white-space:nowrap}
 .note,.warn{border-left:4px solid var(--acc);background:var(--accbg);padding:9px 12px;border-radius:0 8px 8px 0;margin:12px 0;font-size:.93rem}
 .warn{border-color:var(--warn);background:var(--warnbg)}
 pre{position:relative;background:var(--code);color:var(--codeink);padding:14px;border-radius:8px;overflow-x:auto;font:13px/1.5 ui-monospace,Consolas,monospace;margin:10px 0}
+pre:has(button){padding-top:42px}
 pre button{position:absolute;top:6px;right:6px;padding:3px 9px;font-size:12px;background:#1e2f39;color:#cfe2ea;border-color:#37505e}
 code{font-family:ui-monospace,Consolas,monospace;background:var(--accbg);padding:1px 5px;border-radius:4px;font-size:.88em}
 pre code{background:none;padding:0}
@@ -43,19 +48,31 @@ details.j>summary{cursor:pointer;color:var(--acc);font-weight:600}
 .flow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
 .flow span{background:var(--accbg);border:1px solid var(--line);border-radius:6px;padding:4px 10px;font-size:.88rem}
 .flow i{color:var(--mute);font-style:normal}
-.hide{display:none!important}
+@media(max-width:480px){
+ header{padding-inline:14px}
+ .bar,main{padding-inline:14px}
+ input[type=search]{flex-basis:100%;min-width:0}
+ details.s>summary,.b{padding-inline:12px}
+}
 </style>
 </head>
 <body>
 <header>
 <h1>EDIS Deployment Guide</h1>
 <p>Enterprise Document Intelligence System · AWS ECS Fargate · GitHub Actions CI/CD · Region eu-north-1 (Stockholm)</p>
+<nav aria-label="Jump to a deployment step">
+<a href="#clone">Clone the fork</a>
+<a href="#oidc">Set up OIDC</a>
+<a href="#first-image">Publish the first image</a>
+<a href="#verify">Verify deployment</a>
+</nav>
 </header>
 <div class="bar"><div>
 <input type="search" id="q" placeholder="Search: OIDC, ECR, secrets, port 8080…" aria-label="Search guide">
 <button id="open">Expand all</button><button id="close">Collapse all</button>
 </div></div>
 <main id="m">
+<p id="search-status" class="search-status" role="status"></p>
 
 <details class="s" open><summary><span class="n">0</span>Architecture overview</summary><div class="b">
 <div class="flow"><span>Developer (VS Code)</span><i>→</i><span>GitHub main</span><i>→</i><span>GitHub Actions CI</span><i>→</i><span>Flake8/Pytest · Bandit/pip-audit · Docker build</span><i>→</i><span>CD</span></div>
@@ -72,13 +89,12 @@ details.j>summary{cursor:pointer;color:var(--acc);font-weight:600}
 <tr><td>App</td><td>FastAPI, LangChain, LangGraph, ChromaDB, SQLite</td></tr></table>
 </div></details>
 
-<details class="s"><summary><span class="n">1</span>Clone project and set up Git</summary><div class="b">
-<pre><code>git clone https://github.com/sunnysavita10/project-01-Enterprise-document-intelligent-system.git
+<details class="s" id="clone"><summary><span class="n">1</span>Fork and clone the project</summary><div class="b">
+<p>Fork the <a href="https://github.com/sunnysavita10/project-01-Enterprise-document-intelligent-system">EDIS repository</a> to your GitHub account. Replace <code>YOUR_GITHUB_USERNAME</code> with the owner of your fork.</p>
+<pre><code>git clone https://github.com/YOUR_GITHUB_USERNAME/project-01-Enterprise-document-intelligent-system.git
 cd project-01-Enterprise-document-intelligent-system
-git config --global init.defaultBranch main
-git init
-git branch --show-current   # expected: main</code></pre>
-<div class="warn">Set <code>main</code> as default branch <b>before</b> <code>git init</code>. The CI/CD pipeline deploys only from <code>main</code>.</div>
+git branch --show-current</code></pre>
+<p>Expected branch: <code>main</code>. Open the fork’s <b>Actions</b> tab and enable workflows if GitHub prompts you.</p>
 </div></details>
 
 <details class="s"><summary><span class="n">2</span>Verify deployment files</summary><div class="b">
@@ -111,7 +127,7 @@ git branch --show-current   # expected: main</code></pre>
 
 <details class="s"><summary><span class="n">5</span>Create Secrets Manager secret</summary><div class="b">
 <p>Secrets Manager → Store a new secret → Other type of secret</p>
-<table><tr><th>Key</th><th>Value</th></tr><tr><td>GROQ_API_KEY</td><td>Valid Groq key</td></tr><tr><td>HF_TOKEN</td><td>Valid Hugging Face token</td></tr><tr><td>OPENAI_API_KEY</td><td>Valid OpenAI key (if needed)</td></tr></table>
+<table><tr><th>Key</th><th>Value</th></tr><tr><td>GROQ_API_KEY</td><td>Valid Groq key</td></tr><tr><td>HF_TOKEN</td><td>Valid Hugging Face token</td></tr><tr><td>OPENAI_API_KEY</td><td>Optional. Inject it in the task definition if you configure OpenAI.</td></tr></table>
 <table><tr><th>Setting</th><th>Value</th></tr><tr><td>Secret name</td><td><code>edis/prod-v1</code></td></tr><tr><td>Encryption</td><td>aws/secretsmanager</td></tr><tr><td>Rotation</td><td>Disabled (demo)</td></tr></table>
 <p>Copy the full ARN: <code>arn:aws:secretsmanager:eu-north-1:ACCOUNT_ID:secret:edis/prod-v1-XXXXXX</code> (XXXXXX = AWS-generated suffix).</p>
 <div class="warn">Key names must match app env vars. No extra quotes or spaces. Never hardcode secrets. Missing secrets cause ECS task init failure; invalid keys cause runtime errors.</div>
@@ -136,7 +152,7 @@ git branch --show-current   # expected: main</code></pre>
 <div class="note">Copy the role ARN: <code>arn:aws:iam::YOUR_ACCOUNT_ID:role/edis-task-execution-role-v1</code>. With a customer-managed KMS key, also add <code>kms:Decrypt</code>.</div>
 </div></details>
 
-<details class="s"><summary><span class="n">8</span>GitHub OIDC provider + Deployment Role</summary><div class="b">
+<details class="s" id="oidc"><summary><span class="n">8</span>GitHub OIDC provider and deployment role</summary><div class="b">
 <h4>OIDC identity provider</h4>
 <p>IAM → Identity providers → Add provider → OpenID Connect. URL: <code>https://token.actions.githubusercontent.com</code>, Audience: <code>sts.amazonaws.com</code>. Skip if it already exists.</p>
 <div class="flow"><span>GitHub Actions</span><i>→</i><span>OIDC token</span><i>→</i><span>AWS STS</span><i>→</i><span>Validate provider + trust policy</span><i>→</i><span>Assume role</span><i>→</i><span>Temporary credentials</span><i>→</i><span>ECR + ECS</span></div>
@@ -153,7 +169,8 @@ git branch --show-current   # expected: main</code></pre>
  "Condition":{"StringEquals":{
   "token.actions.githubusercontent.com:aud":"sts.amazonaws.com",
   "token.actions.githubusercontent.com:sub":"repo:OWNER@OWNER_ID/REPOSITORY@REPO_ID:ref:refs/heads/main"}}}]}</code></pre></details>
-<div class="warn">The <code>sub</code> condition must exactly match the real token subject, or you get <code>Not authorized to perform sts:AssumeRoleWithWebIdentity</code>. Repos created after July 15, 2026 use the immutable format by default; renames/transfers can change it. Never print raw OIDC tokens in logs.</div>
+<p>For a repository using the legacy format, replace only the <code>sub</code> value with <code>repo:OWNER/REPOSITORY:ref:refs/heads/main</code>. Use the owner and name of your fork in either format.</p>
+<div class="warn">The <code>sub</code> condition must exactly match the token subject. Repositories created after July 15, 2026 use the immutable format by default. Older repositories may use legacy subjects. Renames and transfers can affect the format. Keep raw OIDC tokens out of logs. <a href="https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims">GitHub OIDC reference</a></div>
 </div></details>
 
 <details class="s"><summary><span class="n">9</span>Deployment Role permissions (3 inline policies)</summary><div class="b">
@@ -185,8 +202,15 @@ git branch --show-current   # expected: main</code></pre>
 <div class="warn">Common mistake: do not put the OIDC provider ARN (<code>…:oidc-provider/token.actions.githubusercontent.com</code>) in AWS_ROLE_ARN. Use the role ARN.</div>
 </div></details>
 
-<details class="s"><summary><span class="n">11</span>Create ECS cluster</summary><div class="b">
+<details class="s" id="first-image"><summary><span class="n">11</span>Create the ECS cluster and publish the first image</summary><div class="b">
 <p>ECS → Clusters → Create cluster: name <code>edis-cluster</code>, infrastructure AWS Fargate (serverless), no EC2. It starts with zero services and tasks.</p>
+<h4>Publish the first image from GitHub Actions</h4>
+<ol>
+<li>In your fork, open <b>Actions → EDIS CI/CD → Run workflow</b> and select <code>main</code>.</li>
+<li>After CI passes, the workflow pushes the image to ECR. With no ECS service yet, it skips the rollout and shows <b>ECR image published</b> in the run summary.</li>
+<li>Copy the image URI from the summary and put it in the task definition’s <code>image</code> field below. Register that definition, then create the ECS service.</li>
+</ol>
+<div class="note">Once the service is active, subsequent runs publish the image, check ECS monitoring permissions, and roll out the new task definition in the same Actions run.</div>
 </div></details>
 
 <details class="s"><summary><span class="n">12</span>Task definition: deploy/task-definition.json</summary><div class="b">
@@ -218,7 +242,7 @@ git branch --show-current   # expected: main</code></pre>
    "awslogs-group": "/ecs/edis-v1", "awslogs-region": "eu-north-1", "awslogs-stream-prefix": "ecs"}}
  }]
 }</code></pre></details>
-<table><tr><th>Replace</th><th>With</th></tr><tr><td>ACCOUNT_ID</td><td>Your AWS account ID</td></tr><tr><td>XXXXXX</td><td>Real 6-character secret ARN suffix</td></tr><tr><td>eu-north-1</td><td>Your region, if different</td></tr></table>
+<table><tr><th>Replace</th><th>With</th></tr><tr><td>ACCOUNT_ID</td><td>Your AWS account ID</td></tr><tr><td>XXXXXX</td><td>Real 6-character secret ARN suffix</td></tr><tr><td>image</td><td>The image URI from the first GitHub Actions run summary</td></tr><tr><td>eu-north-1</td><td>Your region, if different</td></tr></table>
 <table><tr><th>Parameter</th><th>Meaning</th></tr><tr><td>cpu 1024 / memory 4096</td><td>1 vCPU / 4 GiB</td></tr><tr><td>awsvpc</td><td>Dedicated network interface per task</td></tr><tr><td>secrets</td><td>Injected from Secrets Manager (not in JSON)</td></tr><tr><td>healthCheck</td><td>Calls <code>/api/health</code> every 30s, 90s startup grace</td></tr></table>
 <div class="note">App must listen on 8080 and expose <code>/api/health</code>. Per-key secret injection needs Fargate platform 1.4.0+. <code>development</code> + SQLite are for the classroom demo only.</div>
 </div></details>
@@ -252,7 +276,7 @@ git branch --show-current   # expected: main</code></pre>
 <div class="note">The task's public IP can change after redeploys. Without persistent storage, SQLite and ChromaDB data can be lost when tasks are replaced. For production use a load balancer, HTTPS, private networking, persistent storage and scaling.</div>
 </div></details>
 
-<details class="s"><summary><span class="n">16</span>Verify the first deployment</summary><div class="b">
+<details class="s" id="verify"><summary><span class="n">16</span>Verify the first deployment</summary><div class="b">
 <h4>Deployment status</h4>
 <p>ECS → edis-cluster → edis-service → Deployments</p>
 <table><tr><th>Item</th><th>Expected</th></tr><tr><td>Status</td><td>Success</td></tr><tr><td>Desired / running / pending</td><td>1 / 1 / 0</td></tr><tr><td>Rollout state</td><td>COMPLETED</td></tr><tr><td>Task health</td><td>HEALTHY</td></tr></table>
@@ -265,7 +289,8 @@ INFO: Uvicorn running on http://0.0.0.0:8080
 INFO: GET /api/health HTTP/1.1 200 OK</code></pre>
 <h4>Open the app</h4>
 <p>ECS → service → Tasks → running task → Configuration → Networking → copy Public IP.</p>
-<table><tr><th>Endpoint</th><th>URL</th></tr><tr><td>App</td><td><code>http://TASK_PUBLIC_IP:8080</code></td></tr><tr><td>Health</td><td><code>http://TASK_PUBLIC_IP:8080/api/health</code></td></tr><tr><td>Swagger docs</td><td><code>http://TASK_PUBLIC_IP:8080/docs</code></td></tr><tr><td>Workspace</td><td><code>http://TASK_PUBLIC_IP:8080/workspace</code></td></tr></table>
+<table><tr><th>Endpoint</th><th>URL</th></tr><tr><td>App</td><td><code>http://TASK_PUBLIC_IP:8080</code></td></tr><tr><td>Health</td><td><code>http://TASK_PUBLIC_IP:8080/api/health</code></td></tr><tr><td>Project documentation</td><td><code>http://TASK_PUBLIC_IP:8080/docs</code></td></tr><tr><td>Swagger API reference</td><td><code>http://TASK_PUBLIC_IP:8080/api-reference</code></td></tr><tr><td>Workspace</td><td><code>http://TASK_PUBLIC_IP:8080/workspace</code></td></tr></table>
+<p>Sign in with a demo account, upload a non-sensitive sample document, and ask a question whose answer appears in the document. Check that chat returns a citation. This exercises document indexing and provider calls in addition to the health endpoint.</p>
 <div class="note">Use HTTP (no HTTPS in this demo) and include :8080. Your own public IP and the task's public IP are different things. Access works only from IPs allowed in the security group.</div>
 </div></details>
 
@@ -283,20 +308,85 @@ INFO: GET /api/health HTTP/1.1 200 OK</code></pre>
 
 </main>
 <script>
-const all=[...document.querySelectorAll("details")];
-document.getElementById("open").onclick=()=>all.forEach(d=>d.open=true);
-document.getElementById("close").onclick=()=>all.forEach(d=>d.open=false);
-document.querySelectorAll("pre").forEach(p=>{
- const b=document.createElement("button");b.textContent="Copy";
- b.onclick=async()=>{try{await navigator.clipboard.writeText(p.querySelector("code").innerText);b.textContent="Copied";}catch(e){b.textContent="Select + Ctrl+C";}setTimeout(()=>b.textContent="Copy",1500)};
- p.appendChild(b)});
-document.getElementById("q").addEventListener("input",e=>{
- const t=e.target.value.trim().toLowerCase();
- document.querySelectorAll("details.s").forEach(s=>{
-  const hit=!t||s.textContent.toLowerCase().includes(t);
-  s.classList.toggle("hide",!hit);
-  if(t&&hit){s.open=true;s.querySelectorAll("details.j").forEach(j=>j.open=j.textContent.toLowerCase().includes(t));}
- });
+const sections = [...document.querySelectorAll("details.s")];
+const panels = [...document.querySelectorAll("details")];
+const searchText = new Map(panels.map(panel => [panel, panel.textContent.toLowerCase()]));
+const search = document.getElementById("q");
+const status = document.getElementById("search-status");
+let openBeforeSearch;
+
+function filterGuide() {
+  const terms = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = panel => terms.every(term => searchText.get(panel).includes(term));
+  if (terms.length && !openBeforeSearch) {
+    openBeforeSearch = new Set(panels.filter(panel => panel.open));
+  }
+  if (!terms.length && openBeforeSearch) {
+    panels.forEach(panel => panel.open = openBeforeSearch.has(panel));
+    openBeforeSearch = undefined;
+  }
+
+  let visibleCount = 0;
+  for (const section of sections) {
+    section.hidden = !matches(section);
+    if (section.hidden) continue;
+    visibleCount += 1;
+    if (terms.length) {
+      section.open = true;
+      section.querySelectorAll("details.j").forEach(panel => panel.open = matches(panel));
+    }
+  }
+  status.textContent = terms.length
+    ? (visibleCount ? `${visibleCount} matching ${visibleCount === 1 ? "section" : "sections"}.` : "No matching sections. Try a different search.")
+    : "";
+}
+
+function toggleVisiblePanels(open) {
+  panels.filter(panel => !panel.closest("[hidden]")).forEach(panel => panel.open = open);
+}
+
+function openLinkedSection() {
+  const section = document.getElementById(location.hash.slice(1));
+  if (!sections.includes(section)) return;
+  search.value = "";
+  filterGuide();
+  section.open = true;
+  section.scrollIntoView();
+}
+
+document.getElementById("open").addEventListener("click", () => toggleVisiblePanels(true));
+document.getElementById("close").addEventListener("click", () => toggleVisiblePanels(false));
+search.addEventListener("input", filterGuide);
+window.addEventListener("hashchange", openLinkedSection);
+document.querySelectorAll("nav a").forEach(link => {
+  link.addEventListener("click", () => {
+    if (link.hash === location.hash) openLinkedSection();
+  });
+});
+openLinkedSection();
+
+document.querySelectorAll("pre code").forEach(code => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "Copy";
+  button.setAttribute("aria-label", "Copy code block");
+  let resetTimer;
+  button.addEventListener("click", async () => {
+    clearTimeout(resetTimer);
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = "Copied";
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      button.textContent = "Text selected";
+    }
+    resetTimer = setTimeout(() => button.textContent = "Copy", 1800);
+  });
+  code.parentElement.appendChild(button);
 });
 </script>
 </body>
