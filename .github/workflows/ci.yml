@@ -67,12 +67,26 @@ jobs:
         # These advisories cover Chroma server functionality EDIS does not expose.
         # Remove the exceptions when patched PyPI versions are available or before enabling a Chroma server.
         # https://github.com/chroma-core/chroma/issues/7909
-        run: >-
-          python -m pip_audit --no-deps --disable-pip -r requirements.resolved.txt
-          --ignore-vuln PYSEC-2026-311
-          --ignore-vuln PYSEC-2026-3813
-          --ignore-vuln PYSEC-2026-3814
-          --ignore-vuln PYSEC-2026-3815
+        shell: bash
+        run: |
+          # Temporary learning-environment risk acceptance, not a patch.
+          # https://github.com/advisories/GHSA-rr9w-vmjp-9cg9
+          # Ingestion extracts text and does not invoke Pillow ImageMath division
+          # or modulo (process crash). Remove before adding image/OCR processing
+          # or when a patched release is available, then upgrade and re-audit.
+          pillow_args=()
+          now=$(date -u +%FT%TZ)
+          if [[ "$now" < 2027-01-06T16:37:00Z && "$now" > 2026-12-23T16:36:59Z ]] &&
+             grep -Fxq 'pillow==13.0.0' requirements.resolved.txt; then
+            echo "::warning::Accepting CVE-2026-137940 for Pillow 13.0.0 until 2027-01-06T16:37:00Z"
+            pillow_args=(--ignore-vuln CVE-2026-137940)
+          fi
+          python -m pip_audit --no-deps --disable-pip -r requirements.resolved.txt \
+            --ignore-vuln PYSEC-2026-311 \
+            --ignore-vuln PYSEC-2026-3813 \
+            --ignore-vuln PYSEC-2026-3814 \
+            --ignore-vuln PYSEC-2026-3815 \
+            "${pillow_args[@]}"
       - name: Scan Python code with Bandit
         if: '!cancelled()'
         run: python -m bandit -r app data_downloading_script -ll
